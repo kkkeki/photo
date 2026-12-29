@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>현장사진 붙이기</title>
+<meta name="claude:search" content="사진 한 장에 표시하거나 여러 장을 공백 없이 한 장으로 이어 붙이는 도구. 사진 위를 손가락으로 끌어 빨간 네모를 표시하고 옮기거나 크기를 바꾸고, 필요한 부분만 자르고, 회전하거나 순서를 바꾼 뒤 저장한다. 흰 바탕에 검정과 빨강을 쓴 휴대폰용 한 화면 앱. 사진 콜라주, 레이아웃 앱, 이미지 합치기.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#000,#fff);--soft:light-dark(#ececec,#262626);--dim:light-dark(#595959,#b0b0b0);--red:#e4002b}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden;-webkit-user-select:none;user-select:none}
+button{font:inherit;font-weight:700;color:var(--ink);background:var(--soft);border:0;border-radius:6px;min-height:44px;padding:0 10px;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.35;cursor:default}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button.go{background:var(--red);color:#fff}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:4px solid var(--ink)}
+h1{font-size:20px;line-height:1.1;margin:0 auto 0 0}
+main{flex:1;min-height:0;position:relative;margin:10px 16px}
+#cv{position:absolute;inset:0;margin:auto;touch-action:none;cursor:crosshair}
+#empty{position:absolute;inset:0;margin:auto;width:min(100%,340px);height:min(100%,460px);padding:0;background:none;display:flex;flex-direction:column;border-radius:0}
+#empty span{flex:1;display:grid;place-content:center;width:100%;background:var(--soft);font-size:18px}
+#empty span:last-child{background:var(--ink);color:var(--bg)}
+#empty b{border:5px solid var(--red);padding:16px 22px}
+</style>
+<header><h1>현장사진 붙이기</h1><button id="undo" disabled>되돌리기</button><button id="save" class="go" disabled>저장</button></header>
+<main id="stage">
+<canvas id="cv" hidden aria-label="합친 사진. 끌어서 네모를 그리거나 자릅니다"></canvas>
+<button id="empty"><span><b>사진 고르기</b></span><span>한 장도, 여러 장도 돼요</span></button>
+</main>
+<style>
+footer{padding:0 16px max(12px,env(safe-area-inset-bottom,0px));display:grid;gap:8px;width:100%;max-width:720px;margin:0 auto}
+footer div{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}
+footer button{padding:0 4px;font-size:15px}
+#msg{margin:0;text-align:center;color:var(--dim);font-size:14px;min-height:21px}
+#out{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;gap:12px;padding:16px;z-index:2}
+#out img{flex:1;min-height:0;max-width:100%;object-fit:contain;-webkit-user-select:auto;user-select:auto;-webkit-touch-callout:default}
+#out p{margin:0;text-align:center;font-weight:700}
+</style>
+<footer>
+<p id="msg" role="status">사진은 이 휴대폰 안에서만 처리되고 업로드되지 않아요</p>
+<div id="modes"><button id="mBox" aria-pressed="true">빨간 네모</button><button id="mCrop" aria-pressed="false">자르기</button><button id="dir">세로로 붙임</button></div>
+<div id="ops"><button id="add">사진 추가</button><button id="up" disabled>앞으로</button><button id="rot" disabled>회전</button><button id="del" disabled>사진 삭제</button></div>
+</footer>
+<input id="file" type="file" accept="image/*" multiple hidden>
+<section id="out" hidden><p>사진을 길게 눌러 저장하세요</p><img id="res" alt="합친 사진"><button id="close">닫기</button></section>
+<script>
+{
+const $=i=>document.getElementById(i), cv=$('cv'), cx=cv.getContext('2d'), RED='#e4002b';
+let ps=[], sel=0, vert=true, mode='box', hist=[], drag=null, bs=-1, dl=null, dlReady=!window.claude?.use, url='';
+if(!dlReady) claude.use('downloads').then(d=>{dl=d;dlReady=true},()=>{dlReady=true});
+
+const say=t=>$('msg').textContent=t;
+const push=()=>{hist.push({ps,sel,vert});if(hist.length>40)hist.shift()};
+const boxAt=(i,j,b)=>edit(i,{b:ps[i].b.map((o,k)=>k===j?b:o)});
+const edit=(i,o)=>ps=ps.map((p,k)=>k===i?{...p,...o}:p);
+
+// 전체 폭(세로) 또는 높이(가로)를 맞춰 빈틈 없이 배치
+function layout(size){
+  let at=0;
+  const r=ps.map(p=>{
+    const len=vert?size*p.c.h/p.c.w:size*p.c.w/p.c.h, a=Math.round(at);
+    at+=len; const b=Math.round(at);
+    return vert?{x:0,y:a,w:size,h:b-a}:{x:a,y:0,w:b-a,h:size};
+  });
+  const L=Math.round(at);
+  return {r,w:vert?size:L,h:vert?L:size};
+}
+function paint(c,l,line){
+  c.imageSmoothingQuality='high';
+  ps.forEach((p,i)=>{
+    const r=l.r[i],k=r.w/p.c.w,q=r.h/p.c.h;
+    c.save();c.beginPath();c.rect(r.x,r.y,r.w,r.h);c.clip();
+    c.drawImage(p.im,p.c.x,p.c.y,p.c.w,p.c.h,r.x,r.y,r.w,r.h);
+    c.strokeStyle=RED;c.lineWidth=line;c.lineJoin='miter';
+    for(const b of p.b)c.strokeRect(r.x+(b.x-p.c.x)*k,r.y+(b.y-p.c.y)*q,b.w*k,b.h*q);
+    c.restore();
+  });
+}
+let view=null;
+// 사진 좌표 <-> 화면 좌표
+const toView=(i,b)=>{const p=ps[i].c,r=view.r[i],k=r.w/p.w,q=r.h/p.h;return{x:r.x+(b.x-p.x)*k,y:r.y+(b.y-p.y)*q,w:b.w*k,h:b.h*q}};
+const toSrc=(i,b)=>{const p=ps[i].c,r=view.r[i],k=p.w/r.w,q=p.h/r.h;return{x:p.x+(b.x-r.x)*k,y:p.y+(b.y-r.y)*q,w:b.w*k,h:b.h*q}};
+const corners=b=>[[b.x,b.y],[b.x+b.w,b.y],[b.x,b.y+b.h],[b.x+b.w,b.y+b.h]];
+function draw(){
+  const has=ps.length>0;
+  cv.hidden=!has;$('empty').hidden=has;
+  $('save').disabled=!has;$('undo').disabled=!hist.length;
+  $('rot').disabled=$('del').disabled=!has;$('up').disabled=sel<1||!has;
+  $('del').textContent=bs>=0?'네모 삭제':'사진 삭제';
+  $('dir').textContent=vert?'세로로 붙임':'가로로 붙임';
+  $('mBox').setAttribute('aria-pressed',mode==='box');$('mCrop').setAttribute('aria-pressed',mode==='crop');
+  if(!has)return;
+  const s=$('stage'),d=devicePixelRatio||1,u=layout(1000);
+  const k=Math.min(s.clientWidth/u.w,s.clientHeight/u.h);
+  const l=view=layout(Math.max(20,Math.round(1000*k*d)));
+  cv.width=l.w;cv.height=l.h;cv.style.width=l.w/d+'px';cv.style.height=l.h/d+'px';
+  paint(cx,l,Math.max(2*d,Math.min(l.w,l.h)*.008));
+  const r=l.r[sel];
+  if(r&&ps.length>1){cx.fillStyle=RED;cx.beginPath();cx.arc(r.x+14*d,r.y+14*d,6*d,0,7);cx.fill();cx.strokeStyle='#fff';cx.lineWidth=2*d;cx.stroke()}
+  if(mode==='box'&&bs>=0&&ps[sel]?.b[bs])for(const [x,y] of corners(toView(sel,ps[sel].b[bs]))){
+    cx.fillStyle='#fff';cx.strokeStyle=RED;cx.lineWidth=3*d;cx.beginPath();cx.arc(x,y,7*d,0,7);cx.fill();cx.stroke();
+  }
+  if(drag?.t==='new'){
+    const b=norm(drag);
+    if(mode==='crop'){
+      const R=l.r[drag.i];cx.fillStyle='#000a';cx.beginPath();cx.rect(R.x,R.y,R.w,R.h);cx.rect(b.x,b.y,b.w,b.h);cx.fill('evenodd');
+      cx.strokeStyle='#fff';
+    }else cx.strokeStyle=RED;
+    cx.lineWidth=3*d;cx.strokeRect(b.x,b.y,b.w,b.h);
+  }
+}
+const norm=g=>({x:Math.min(g.x0,g.x1),y:Math.min(g.y0,g.y1),w:Math.abs(g.x1-g.x0),h:Math.abs(g.y1-g.y0)});
+const pt=e=>{const q=cv.getBoundingClientRect();return[(e.clientX-q.left)*cv.width/q.width,(e.clientY-q.top)*cv.height/q.height]};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+cv.onpointerdown=e=>{
+  if(drag||!e.isPrimary)return;
+  const [x,y]=pt(e),d=devicePixelRatio||1;
+  const go=o=>{cv.setPointerCapture(e.pointerId);drag={x0:x,y0:y,x1:x,y1:y,sx:x,sy:y,...o};draw()};
+  if(mode==='box'){
+    // 선택된 네모의 모서리: 크기 조절
+    const cur=ps[sel]?.b[bs];
+    if(cur){
+      const q=corners(toView(sel,cur)),v=toView(sel,cur),R=Math.min(22*d,Math.max(10*d,Math.min(v.w,v.h)/3));
+      let n=-1,m=1e9;
+      q.forEach(([a,b],k)=>{const l=Math.hypot(a-x,b-y);if(l<m){m=l;n=k}});
+      if(m<(x>v.x&&x<v.x+v.w&&y>v.y&&y<v.y+v.h?R:22*d))return go({t:'size',i:sel,j:bs,x0:q[3-n][0],y0:q[3-n][1],ox:q[n][0]-x,oy:q[n][1]-y});
+    }
+    // 네모 안쪽: 옮기기 (선택된 것 먼저, 그다음 위에 그린 것)
+    const hit=(i,j)=>{const b=toView(i,ps[i].b[j]),g=6*d;return x>b.x-g&&x<b.x+b.w+g&&y>b.y-g&&y<b.y+b.h+g};
+    const i=view.r.findIndex(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h);
+    if(i>=0){
+      let j=i===sel&&cur&&hit(i,bs)?bs:-1;
+      for(let k=ps[i].b.length-1;j<0&&k>=0;k--)if(hit(i,k))j=k;
+      if(j>=0){sel=i;bs=j;return go({t:'move',i,j,v:toView(i,ps[i].b[j])})}
+    }
+  }
+  const i=view.r.findIndex(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h);
+  if(i<0){bs=-1;return draw()}
+  sel=i;bs=-1;go({t:'new',i});
+};
+cv.onpointermove=e=>{
+  if(!drag||!e.isPrimary)return;
+  const [x,y]=pt(e),g=drag,r=view.r[g.i],d=devicePixelRatio||1;
+  if(g.t==='new'){g.x1=clamp(x,r.x,r.x+r.w);g.y1=clamp(y,r.y,r.y+r.h);return draw()}
+  if(!g.on){if(Math.hypot(x-g.sx,y-g.sy)<4*d)return;g.on=true;push()}
+  if(g.t==='move'){
+    const v=g.v;
+    boxAt(g.i,g.j,toSrc(g.i,{...v,x:clamp(v.x+x-g.sx,r.x,r.x+r.w-v.w),y:clamp(v.y+y-g.sy,r.y,r.y+r.h-v.h)}));
+  }else{
+    g.x1=clamp(x+g.ox,r.x,r.x+r.w);g.y1=clamp(y+g.oy,r.y,r.y+r.h);
+    const b=norm(g);
+    if(b.w>12*d&&b.h>12*d)boxAt(g.i,g.j,toSrc(g.i,b));
+  }
+  draw();
+};
+cv.onpointerup=e=>{
+  if(!drag||!e.isPrimary)return;
+  const g=drag,b=norm(g),d=devicePixelRatio||1;drag=null;
+  if(g.t!=='new')say('안쪽을 끌면 이동, 모서리를 끌면 크기 조절');
+  else if(b.w>12*d&&b.h>12*d){
+    const s=toSrc(g.i,b);push();
+    if(mode==='crop'){edit(g.i,{c:s});say('잘랐어요. 잘못됐으면 되돌리기')}
+    else{edit(g.i,{b:[...ps[g.i].b,s]});bs=ps[g.i].b.length-1;say('안쪽을 끌면 이동, 모서리를 끌면 크기 조절')}
+  }else if(ps.length>1)say((g.i+1)+'번째 사진을 선택했어요');
+  draw();
+};
+cv.onpointercancel=()=>{drag=null;draw()};
+
+async function load(f){
+  const u=URL.createObjectURL(f);
+  try{
+    const im=new Image();im.src=u;await im.decode();
+    const k=Math.min(1,2600/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
+    c.width=Math.round(im.naturalWidth*k);c.height=Math.round(im.naturalHeight*k);
+    c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+    return{im:c,c:{x:0,y:0,w:c.width,h:c.height},b:[]};
+  }finally{URL.revokeObjectURL(u)}
+}
+const pick=()=>$('file').click();
+$('empty').onclick=$('add').onclick=pick;
+$('file').onchange=async e=>{
+  const fs=[...e.target.files];e.target.value='';if(!fs.length)return;
+  say('사진을 불러오는 중…');
+  const got=[];let bad=0;
+  for(const f of fs)try{got.push(await load(f))}catch{bad++}
+  if(got.length){push();bs=-1;sel=ps.length;ps=[...ps,...got]}
+  say(bad?bad+'장은 열 수 없는 형식이에요':'사진 위를 손가락으로 끌면 빨간 네모가 그려져요');draw();
+};
+$('mBox').onclick=()=>{mode='box';say('표시할 곳을 끌어서 네모를 그리세요');draw()};
+$('mCrop').onclick=()=>{mode='crop';bs=-1;say('남길 부분을 끌어서 고르세요');draw()};
+$('dir').onclick=()=>{if(ps.length)push();vert=!vert;draw()};
+$('undo').onclick=()=>{const h=hist.pop();if(h){({ps,sel,vert}=h);bs=-1;say('되돌렸어요');draw()}};
+$('up').onclick=()=>{if(sel<1)return;push();bs=-1;const a=[...ps];[a[sel-1],a[sel]]=[a[sel],a[sel-1]];ps=a;sel--;draw()};
+$('del').onclick=()=>{push();if(bs>=0){edit(sel,{b:ps[sel].b.filter((_,k)=>k!==bs)});bs=-1;say('네모를 지웠어요');return draw()}ps=ps.filter((_,k)=>k!==sel);sel=Math.max(0,Math.min(sel,ps.length-1));draw()};
+$('rot').onclick=()=>{
+  push();const p=ps[sel],H=p.im.height,c=document.createElement('canvas');
+  c.width=H;c.height=p.im.width;const g=c.getContext('2d');g.translate(H,0);g.rotate(Math.PI/2);g.drawImage(p.im,0,0);
+  const t=o=>({x:H-o.y-o.h,y:o.x,w:o.h,h:o.w});
+  edit(sel,{im:c,c:t(p.c),b:p.b.map(t)});draw();
+};
+
+function render(){
+  let size=Math.min(2000,Math.round(Math.max(...ps.map(p=>vert?p.c.w:p.c.h)))),l=layout(size);
+  const k=Math.min(1,Math.sqrt(12e6/(l.w*l.h)),8000/Math.max(l.w,l.h));
+  if(k<1)l=layout(Math.floor(size*k));
+  const c=document.createElement('canvas');c.width=l.w;c.height=l.h;
+  paint(c.getContext('2d'),l,Math.max(3,Math.min(l.w,l.h)*.008));
+  return new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(),'image/jpeg',.92));
+}
+const show=b=>{URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('res').src=url;$('out').hidden=false};
+$('close').onclick=()=>$('out').hidden=true;
+$('save').onclick=async()=>{
+  let b;try{b=await render()}catch{return say('사진을 만들지 못했어요. 사진 수를 줄여 보세요')}
+  const n=new Date(),z=v=>String(v).padStart(2,'0');
+  const filename=`현장사진_${n.getFullYear()}${z(n.getMonth()+1)}${z(n.getDate())}_${z(n.getHours())}${z(n.getMinutes())}${z(n.getSeconds())}.jpg`;
+  if(dl){try{await dl.save({filename,data:b});say('저장했어요')}catch{show(b)}return}
+  if(window.claude)return show(b);
+  const f=new File([b],filename,{type:'image/jpeg'});
+  if(navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]})}catch(e){if(e.name!=='AbortError')show(b)}return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=filename;a.click();say('저장했어요');
+};
+const ro=new ResizeObserver(draw);ro.observe($('stage'));
+draw();
+}
+</script>
+</body>
+</html>
